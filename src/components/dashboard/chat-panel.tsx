@@ -10,11 +10,14 @@ export type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   blueprintVersion: number | null;
+  /** Routes the refiner rebuilt, so the user can see what actually changed. */
+  regenerated?: string[];
 };
 
 const SUGGESTIONS = [
   "Make the design more premium",
-  "Add a dashboard",
+  "Add a dashboard page",
+  "Add a chat page where I can ask questions",
   "Remove the pricing page",
   "Make it suitable for enterprise customers",
 ];
@@ -69,8 +72,9 @@ export function ChatPanel({
         {messages.length === 0 && !pending ? (
           <div className="space-y-3">
             <p className="text-[13px] leading-relaxed text-mist-400">
-              Tell Anvil what to change in plain English. Every instruction
-              rewrites the whole concept and saves a new version.
+              Tell Anvil what to change in plain English. It edits the concept
+              and rebuilds only the pages your instruction affects, saving a new
+              version each time.
             </p>
             <div className="flex flex-wrap gap-1.5">
               {SUGGESTIONS.map((suggestion) => (
@@ -107,6 +111,9 @@ export function ChatPanel({
               {message.blueprintVersion ? (
                 <p className="mt-1.5 font-mono text-[10.5px] text-mist-500">
                   → v{message.blueprintVersion}
+                  {message.regenerated && message.regenerated.length > 0
+                    ? ` · rebuilt ${message.regenerated.join(", ")}`
+                    : null}
                 </p>
               ) : null}
             </div>

@@ -23,6 +23,8 @@ hallucinated shape.
 
 - [What it does](#what-it-does)
 - [Architecture](#architecture)
+  - [Generative UI](#generative-ui)
+  - [Client-rendered sites](#client-rendered-sites)
 - [Tech stack](#tech-stack)
 - [Setup](#setup)
 - [Environment variables](#environment-variables)
@@ -48,12 +50,17 @@ hallucinated shape.
    business model, strengths, gaps, suggested improvements, proposed MVP, plus
    a confidence rating when the page gives thin signal. Client-rendered sites
    are handled too — see [client-rendered sites](#client-rendered-sites).
-5. **Build my product** — turns the teardown into a full product blueprint.
+5. **Build my product** — turns the teardown into a multi-page, navigable
+   prototype. The model chooses the pages, the sections on each page and their
+   order, so a developer tool and a consumer-health product come out
+   structurally different — see [generative UI](#generative-ui).
 6. **Refine by chat** — "make the design more premium", "add a dashboard",
-   "remove the pricing page". Each instruction rewrites the whole blueprint and
-   saves a new immutable version.
-7. **Live preview** — the concept rendered as an actual landing page, painted in
-   the colours the model chose.
+   "remove the pricing page". Each instruction edits the spec and rebuilds only
+   the pages it affects, saving a new immutable version.
+7. **Live preview** — the concept *running*: navigation routes between pages,
+   FAQs expand, tabs switch, forms validate, dashboards draw real charts, and a
+   generated chat section talks to the model in the persona the concept wrote
+   for itself.
 
 ---
 
@@ -129,6 +136,56 @@ a client.
 - SSRF: outbound fetches reject loopback, link-local and RFC1918 hosts, and
   non-HTTP schemes.
 - Rate limits per user on every AI endpoint, and per IP on auth.
+
+### Generative UI
+
+The first version of this rendered every concept into one fixed layout — nav,
+hero, feature grid, pricing, footer — and only swapped the words and colours.
+Every product came out looking like every other product, nothing was clickable,
+and "add a chat page" could only ever add a nav label because there was no page
+to route to. That is a template, not a design.
+
+What replaced it:
+
+**A section vocabulary.** Eighteen section types (`src/lib/ai/sections.ts`) —
+hero, feature grid, feature split, steps, stats, testimonials, logo wall, FAQ,
+pricing, CTA, comparison table, chat, dashboard, form, gallery, timeline, tabs,
+prose. Each has a Zod schema and exactly one renderer, tied together by an
+exhaustive `switch` so the two can't drift.
+
+**Two-phase generation.**
+
+| Phase | Produces | Calls |
+| --- | --- | --- |
+| 1 — spec | identity, features, navigation, UI direction, pricing, roadmap, and a *plan* of section types per page | 1 |
+| 2 — pages | the actual content of each page | 1 per page, in parallel |
+
+Splitting it buys three things: no single call has to emit every page, so there
+is no output-token cliff; wall-clock time stops growing with page count; and a
+refinement can regenerate only the pages an instruction touches while carrying
+the rest over byte-identical. "Add a chat page" rebuilds one page in ~17s
+instead of five in ~66s.
+
+**Per-page tuple schemas.** Phase 2's schema is built from that page's section
+plan as a tuple of exactly those types. Gemini rejects the full 18-variant union
+nested in an array outright, and a tuple is a fraction of the size — but the
+better property is that the plan becomes structurally binding, so the layout
+decided in phase 1 is the layout that renders.
+
+**Deterministic reconciliation.** `src/lib/blueprint/reconcile.ts` runs after
+every generation: routes are normalised (the model writes
+`https://example.com/chat` where `/chat` belongs), navigation is forced to
+resolve against real pages, orphan pages are linked, duplicate routes are
+dropped, there is always exactly one `/`, and section CTAs pointing nowhere are
+cleared rather than left dangling. Prompts *ask* for consistency; this
+*guarantees* it, and every repair is reported rather than hidden.
+
+**Real interactivity.** A `chat` section is a working feature, not a picture of
+one: the persona the concept wrote for its own assistant becomes the system
+instruction at `/api/projects/:id/preview-chat`, so it answers as that product
+would.
+
+---
 
 ### Client-rendered sites
 
@@ -221,6 +278,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 | `npm run db:studio` | Drizzle Studio |
 | `npm test` | End-to-end API suite against a running server |
 | `npm run test:scrape` | Offline tests for client-rendered-site recovery |
+| `npm run test:blueprint` | Offline tests for route and navigation consistency |
 
 ---
 
@@ -258,6 +316,8 @@ All endpoints return JSON. Failures are `{ error, code, details? }`.
 | `POST` | `/api/projects/:id/analyze` | ✓ | Scrape + analyse (live model call) |
 | `POST` | `/api/projects/:id/build` | ✓ | Generate blueprint v1 from the analysis |
 | `POST` | `/api/projects/:id/chat` | ✓ | Apply an instruction, save a new version |
+| `POST` | `/api/projects/:id/preview-chat` | ✓ | Talk to the assistant inside a generated prototype |
+| `GET` | `/api/health` | — | Process and database liveness |
 
 Status codes used deliberately: `401` unauthenticated, `404` unknown **or not
 yours**, `409` out-of-order (build before analyse), `422` validation,
@@ -314,18 +374,26 @@ Two decisions worth calling out:
   with `z.toJSONSchema()` and passed as Gemini's `responseJsonSchema`. The same
   schema then validates the response. One source of truth for the model
   contract, the TypeScript types and the runtime guard.
-- **Three roles, three temperatures.** Analysis is extraction → `0.25`.
-  Concepting benefits from range → `0.8`. Refinement must leave untouched fields
-  byte-identical → `0.3`.
+- **Four roles, four temperatures.** Analysis is extraction → `0.25`. Spec
+  concepting benefits from range → `0.85`. Page copy has to feel alive → `0.85`.
+  Refinement must leave untouched fields alone → `0.35`. The prototype's own
+  assistant runs at `0.7`.
+- **Constraints are relaxed on the wire, enforced on the way in.** Gemini
+  budgets how many states a response schema can expand into and rejects the
+  request past that ceiling, so `relaxJsonSchema` strips array bounds, patterns
+  and numeric ranges and restates each one in the field's description. Zod still
+  validates against the unrelaxed schema, so nothing is actually loosened —
+  the decoder just stops having to guarantee what the validator already checks.
 - **Resilience.** Transient HTTP failures retry with exponential backoff; a
   schema violation gets exactly one more attempt; then the fallback model takes
   over. `finishReason: MAX_TOKENS` and safety blocks produce specific,
   actionable messages rather than "something went wrong".
-- **Refinement returns the whole blueprint, not a patch.** A diff format would
-  need its own parser and would let the model half-apply a change. Returning the
-  full object plus a `changeSummary` makes consistency the model's job, and
-  "every untouched field must come back byte-identical" is an instruction it
-  follows well at low temperature.
+- **Refinement returns a spec plus a list of stale pages, not a patch and not
+  the whole thing.** A diff format needs its own parser and lets the model
+  half-apply a change; regenerating everything is slow and lets untouched copy
+  drift. Naming which pages went stale keeps the edit surgical, and pages left
+  off that list are carried over from the database untouched — a property of the
+  pipeline rather than a request in a prompt.
 
 The prompts themselves, and why they are written the way they are, are in
 [`PROMPTS.md`](./PROMPTS.md).
@@ -347,10 +415,15 @@ bundle from a local HTTP server and asserts that real copy survives while React
 warnings, router internals, DOM event dumps and Tailwind class strings do not.
 
 ```bash
-npm run test:scrape   # 12 assertions, no network, ~1s
+npm run test:scrape      # 12 assertions, no network, ~1s
+npm run test:blueprint   # 23 assertions, no network, ~1s
 ```
 
-The API suite's 64 assertions cover: landing page render, auth gating, per-field validation,
+`scripts/test-blueprint.ts` covers the failure class users report as "the link
+isn't clickable": absolute URLs used as routes, nav items pointing at pages that
+don't exist, missing home pages, duplicate routes, dangling CTAs.
+
+The API suite's 86 assertions cover: landing page render, auth gating, per-field validation,
 signup/login/logout, account-enumeration resistance, SSRF rejection, URL
 normalisation, cross-user isolation (404 on someone else's project), operation
 ordering (409 for build-before-analyse), live analyse/build/refine, that
@@ -358,6 +431,12 @@ ordering (409 for build-before-analyse), live analyse/build/refine, that
 the tiers *and* the nav *and* the pages while adding a dashboard page,
 persistence and version counting, malformed JSON, non-UUID ids, and cascading
 delete.
+
+It also asserts the properties this product lives or dies on: that pages differ
+from one another structurally, that at least five distinct section types get
+used, that **every** navigation link resolves to a real page before and after an
+edit, that a scoped instruction doesn't rebuild untouched pages, and that a
+generated chat section returns a real answer when you talk to it.
 
 ---
 
@@ -410,9 +489,15 @@ Notes:
 - **In-memory rate limiting.** The sliding window lives in process memory, so it
   resets on deploy and is per-instance. Fine for one region; needs Redis to be
   correct across replicas.
-- **No streaming.** Analyse and build block for 5–20 seconds behind a loading
-  state. Streaming partial JSON would feel faster but complicates schema
-  validation.
+- **No streaming.** Analyse takes ~10s and a build ~25s behind a loading state.
+  Streaming partial JSON would feel faster but complicates schema validation.
+- **Prototypes are prototypes.** Dashboard charts, form submissions and stats
+  are plausible generated data, not live data. The chat is genuinely live; the
+  numbers around it are not.
+- **Constraints are guidance, not guarantees.** Array bounds are stripped from
+  the schema sent to Gemini (it can't afford them) and restated in prose, so
+  section counts land in the intended range most of the time rather than
+  always.
 - **Blueprint history is stored but not browsable.** Every version is in the
   database and the transcript shows which version each turn produced, but there
   is no version-picker UI yet.

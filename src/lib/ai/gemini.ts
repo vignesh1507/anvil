@@ -25,6 +25,14 @@ type GenerateOptions<T extends z.ZodType> = {
   temperature?: number;
   maxOutputTokens?: number;
   signal?: AbortSignal;
+  /**
+   * Runs on the raw parsed JSON before validation.
+   *
+   * Lets a caller salvage a mostly-good payload — dropping one malformed item
+   * from a list rather than throwing the whole page away — without loosening
+   * the schema the model is held to.
+   */
+  repair?: (raw: unknown) => unknown;
 };
 
 export type GenerateResult<T> = {
@@ -126,6 +134,80 @@ function parseJson(text: string): unknown {
   }
 }
 
+type JsonSchema = Record<string, unknown>;
+
+/**
+ * Strips the constraints Gemini's constrained decoder can't afford, folding
+ * them into prose instead.
+ *
+ * Gemini budgets the total "states" a response schema can expand into and
+ * rejects the whole request past that ceiling — nested array bounds and string
+ * patterns are the expensive parts, and a schema whose every field is
+ * individually fine can still blow the budget together.
+ *
+ * Removing them here costs nothing in correctness: Zod still validates the
+ * response against the *unrelaxed* schema, so a violation is caught and
+ * retried. It only stops the decoder from having to guarantee what the
+ * validator already checks. Each dropped constraint is restated in the
+ * field's description so the model still knows the intent.
+ */
+function relaxJsonSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(relaxJsonSchema);
+  if (typeof node !== "object" || node === null) return node;
+
+  const source = node as JsonSchema;
+  const output: JsonSchema = {};
+  const hints: string[] = [];
+
+  for (const [key, value] of Object.entries(source)) {
+    switch (key) {
+      case "minItems":
+      case "maxItems":
+      case "minLength":
+      case "maxLength":
+      case "pattern":
+      case "format":
+      case "minimum":
+      case "maximum":
+        // Recorded as a hint below, not passed through.
+        break;
+      default:
+        output[key] = relaxJsonSchema(value);
+    }
+  }
+
+  const { minItems, maxItems, pattern, minimum, maximum } = source as {
+    minItems?: number;
+    maxItems?: number;
+    pattern?: string;
+    minimum?: number;
+    maximum?: number;
+  };
+
+  if (typeof minItems === "number" && typeof maxItems === "number") {
+    hints.push(
+      minItems === maxItems
+        ? `Exactly ${minItems} items.`
+        : `Between ${minItems} and ${maxItems} items.`,
+    );
+  } else if (typeof minItems === "number") {
+    hints.push(`At least ${minItems} items.`);
+  } else if (typeof maxItems === "number") {
+    hints.push(`At most ${maxItems} items.`);
+  }
+
+  if (pattern) hints.push(`Must match ${pattern}.`);
+  if (typeof minimum === "number") hints.push(`Minimum ${minimum}.`);
+  if (typeof maximum === "number") hints.push(`Maximum ${maximum}.`);
+
+  if (hints.length > 0) {
+    const existing = typeof output.description === "string" ? output.description : "";
+    output.description = [existing, ...hints].filter(Boolean).join(" ");
+  }
+
+  return output;
+}
+
 /**
  * Generate a value that is guaranteed to satisfy `schema`.
  *
@@ -141,12 +223,14 @@ export async function generateStructured<T extends z.ZodType>({
   user,
   schema,
   temperature = 0.4,
-  maxOutputTokens = 16384,
+  maxOutputTokens = 32768,
   signal,
+  repair,
 }: GenerateOptions<T>): Promise<GenerateResult<z.infer<T>>> {
-  const jsonSchema = z.toJSONSchema(schema, { io: "output" });
+  const jsonSchema = z.toJSONSchema(schema, { io: "output" }) as JsonSchema;
   // Gemini rejects the $schema meta key.
-  delete (jsonSchema as Record<string, unknown>).$schema;
+  delete jsonSchema.$schema;
+  const wireSchema = relaxJsonSchema(jsonSchema);
 
   const body = {
     systemInstruction: { parts: [{ text: system }] },
@@ -155,7 +239,7 @@ export async function generateStructured<T extends z.ZodType>({
       temperature,
       maxOutputTokens,
       responseMimeType: "application/json",
-      responseJsonSchema: jsonSchema,
+      responseJsonSchema: wireSchema,
     },
   };
 
@@ -170,7 +254,8 @@ export async function generateStructured<T extends z.ZodType>({
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         const response = await callModel(model, body, signal);
-        const parsed = schema.safeParse(parseJson(extractText(response)));
+        const raw = parseJson(extractText(response));
+        const parsed = schema.safeParse(repair ? repair(raw) : raw);
 
         if (!parsed.success) {
           lastError = new AiError("The model output failed validation.", {

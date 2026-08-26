@@ -44,7 +44,7 @@ export async function POST(_request: Request, { params }: Params) {
       );
     }
 
-    const { data: blueprint, model } = await buildProduct(
+    const { blueprint, model, repairs, failedPages } = await buildProduct(
       { userId: session.userId, projectId: project.id },
       {
         analysis: latestAnalysis.result,
@@ -53,6 +53,10 @@ export async function POST(_request: Request, { params }: Params) {
         websiteUrl: project.websiteUrl,
       },
     );
+
+    if (repairs.length > 0) {
+      console.info("[anvil] blueprint repairs:", repairs);
+    }
 
     const version = await nextBlueprintVersion(project.id);
 
@@ -67,7 +71,7 @@ export async function POST(_request: Request, { params }: Params) {
 
     await touchProject(project.id, "built");
 
-    return ok({ blueprint, version, model });
+    return ok({ blueprint, version, model, repairs, failedPages });
   } catch (error) {
     return handleApiError(error);
   }

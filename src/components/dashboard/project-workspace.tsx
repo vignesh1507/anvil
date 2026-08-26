@@ -7,8 +7,10 @@ import {
   ExternalLink,
   Hammer,
   Loader2,
+  Maximize2,
   RefreshCw,
   ScanSearch,
+  X,
 } from "lucide-react";
 
 import { apiFetch, ApiError } from "@/lib/api-client";
@@ -18,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { ErrorAlert } from "@/components/ui/alert";
 import { AnalysisPanel } from "@/components/dashboard/analysis-panel";
 import { BlueprintPanel } from "@/components/dashboard/blueprint-panel";
-import { ConceptPreview } from "@/components/dashboard/concept-preview";
+import { ConceptPreview } from "@/components/preview/concept-preview";
 import {
   ChatPanel,
   type ChatMessage,
@@ -40,6 +42,7 @@ export function ProjectWorkspace({ project }: { project: ProjectDetail }) {
   const [building, setBuilding] = useState(false);
   const [refining, setRefining] = useState(false);
 
+  const [expanded, setExpanded] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -102,6 +105,7 @@ export function ProjectWorkspace({ project }: { project: ProjectDetail }) {
         blueprint: Blueprint;
         changeSummary: string;
         version: number;
+        regenerated?: string[];
       }>(`/api/projects/${project.id}/chat`, {
         method: "POST",
         json: { instruction },
@@ -116,6 +120,7 @@ export function ProjectWorkspace({ project }: { project: ProjectDetail }) {
           role: "assistant",
           content: result.changeSummary,
           blueprintVersion: result.version,
+          regenerated: result.regenerated ?? [],
         },
       ]);
     } catch (error) {
@@ -138,6 +143,34 @@ export function ProjectWorkspace({ project }: { project: ProjectDetail }) {
 
   return (
     <div className="mx-auto w-full max-w-[104rem] px-5 py-7">
+      {expanded && blueprint ? (
+        <div className="fixed inset-0 z-50 flex flex-col bg-ink-950/95 p-4 backdrop-blur-sm">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <p className="text-[13px] font-medium text-mist-200">
+              {blueprint.productName}
+              <span className="ml-2 font-mono text-[11.5px] text-mist-500">
+                concept preview{version ? ` · v${version}` : ""}
+              </span>
+            </p>
+            <button
+              type="button"
+              onClick={() => setExpanded(false)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-850 px-2.5 py-1.5 text-[12.5px] text-mist-300 transition-colors hover:border-ink-600 hover:text-mist-50"
+            >
+              <X className="size-3.5" />
+              Close
+            </button>
+          </div>
+          <div className="min-h-0 flex-1">
+            <ConceptPreview
+              blueprint={blueprint}
+              projectId={project.id}
+              fullscreen
+            />
+          </div>
+        </div>
+      ) : null}
+
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
@@ -263,7 +296,7 @@ export function ProjectWorkspace({ project }: { project: ProjectDetail }) {
               {building && !blueprint ? (
                 <LoadingState
                   title="Designing the product"
-                  body="Turning the teardown into a named product with features, pages, navigation and a UI direction."
+                  body="Choosing the page structure, then designing every page in parallel. This takes 20–40 seconds."
                 />
               ) : null}
 
@@ -272,14 +305,38 @@ export function ProjectWorkspace({ project }: { project: ProjectDetail }) {
                 <BlueprintPanel blueprint={blueprint} />
               ) : null}
               {tab === "preview" && blueprint ? (
-                <ConceptPreview blueprint={blueprint} />
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-[12px] text-mist-500">
+                      Click the navigation to move between pages — this is the
+                      concept running, not a picture of it.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setExpanded(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-850 px-2.5 py-1 text-[12px] text-mist-300 transition-colors hover:border-ink-600 hover:text-mist-50"
+                    >
+                      <Maximize2 className="size-3.5" />
+                      Expand
+                    </button>
+                  </div>
+                  {/* Not rendered while expanded: two live previews would run
+                      two copies of any chat section. */}
+                  {expanded ? (
+                    <div className="rounded-card border border-dashed border-ink-700 bg-ink-900/40 px-6 py-12 text-center text-[13px] text-mist-400">
+                      Preview is open fullscreen.
+                    </div>
+                  ) : (
+                    <ConceptPreview blueprint={blueprint} projectId={project.id} />
+                  )}
+                </div>
               ) : null}
 
               {!blueprint && !building ? (
                 <div className="mt-4">
                   <EmptyState
                     title="Ready to build"
-                    body='Hit "Build my product" to turn this teardown into a full product concept you can then reshape by chatting with it.'
+                    body='Hit "Build my product" to turn this teardown into a multi-page, clickable prototype you can then reshape by chatting with it.'
                   />
                 </div>
               ) : null}

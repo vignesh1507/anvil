@@ -58,7 +58,7 @@ export async function POST(request: Request, { params }: Params) {
       .where(eq(schema.messages.projectId, project.id))
       .orderBy(asc(schema.messages.createdAt));
 
-    const { data: refinement, model } = await refineProduct(
+    const refinement = await refineProduct(
       { userId: session.userId, projectId: project.id },
       {
         blueprint: current.spec,
@@ -66,6 +66,11 @@ export async function POST(request: Request, { params }: Params) {
         instruction,
       },
     );
+    const model = refinement.model;
+
+    if (refinement.repairs.length > 0) {
+      console.info("[anvil] blueprint repairs:", refinement.repairs);
+    }
 
     const version = await nextBlueprintVersion(project.id);
 
@@ -97,6 +102,9 @@ export async function POST(request: Request, { params }: Params) {
       changeSummary: refinement.changeSummary,
       version,
       model,
+      regenerated: refinement.regenerated,
+      repairs: refinement.repairs,
+      failedPages: refinement.failedPages,
     });
   } catch (error) {
     return handleApiError(error);

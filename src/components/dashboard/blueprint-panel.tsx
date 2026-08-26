@@ -1,4 +1,5 @@
 import type { Blueprint } from "@/lib/ai/schemas";
+import { SECTION_LABELS } from "@/lib/ai/sections";
 
 function Section({
   title,
@@ -16,6 +17,9 @@ function Section({
     </section>
   );
 }
+
+/** Section types that do something when clicked, worth calling out. */
+const INTERACTIVE = new Set(["chat", "faq", "tabs", "form", "comparison", "dashboard"]);
 
 export function BlueprintPanel({ blueprint }: { blueprint: Blueprint }) {
   const { uiDirection: ui } = blueprint;
@@ -58,19 +62,23 @@ export function BlueprintPanel({ blueprint }: { blueprint: Blueprint }) {
         <div className="flex flex-wrap gap-1.5">
           {blueprint.navigation.map((item) => (
             <span
-              key={`${item.label}-${item.href}`}
+              key={item.href}
               className="rounded-md border border-ink-700 bg-ink-850 px-2.5 py-1 text-[12px] text-mist-200"
             >
               {item.label}
-              <span className="ml-1.5 font-mono text-[10.5px] text-mist-500">
+              <span className="ml-1.5 font-mono text-[10.5px] text-emerald-400">
                 {item.href}
               </span>
             </span>
           ))}
         </div>
+        <p className="mt-2.5 text-[11.5px] text-mist-500">
+          Every link resolves to a page below — checked after generation, not
+          assumed.
+        </p>
       </Section>
 
-      <Section title="Page structure">
+      <Section title={`Pages (${blueprint.pages.length})`}>
         <div className="space-y-2.5">
           {blueprint.pages.map((page) => (
             <div
@@ -78,25 +86,40 @@ export function BlueprintPanel({ blueprint }: { blueprint: Blueprint }) {
               className="rounded-lg border border-ink-800 bg-ink-850 p-3"
             >
               <div className="flex flex-wrap items-baseline gap-2">
-                <p className="text-[13.5px] font-medium text-mist-50">
-                  {page.name}
-                </p>
-                <span className="font-mono text-[11px] text-mist-500">
+                <p className="text-[13.5px] font-medium text-mist-50">{page.name}</p>
+                <span className="font-mono text-[11px] text-emerald-400">
                   {page.route}
+                </span>
+                <span className="ml-auto font-mono text-[10.5px] text-mist-500">
+                  {page.sections.length} sections
                 </span>
               </div>
               <p className="mt-1 text-[12.5px] leading-relaxed text-mist-400">
                 {page.purpose}
               </p>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {page.sections.map((section) => (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {page.sections.map((section, index) => (
                   <span
-                    key={section}
-                    className="rounded border border-ink-700 px-1.5 py-0.5 text-[10.5px] text-mist-400"
+                    key={`${page.route}-${index}`}
+                    className={`rounded border px-1.5 py-0.5 text-[10.5px] ${
+                      INTERACTIVE.has(section.type)
+                        ? "border-ember-500/40 bg-ember-500/10 text-ember-300"
+                        : "border-ink-700 text-mist-400"
+                    }`}
+                    title={
+                      INTERACTIVE.has(section.type)
+                        ? "Interactive in the live preview"
+                        : undefined
+                    }
                   >
-                    {section}
+                    {SECTION_LABELS[section.type]}
                   </span>
                 ))}
+                {page.sections.length === 0 ? (
+                  <span className="text-[11px] text-red-400">
+                    didn&apos;t generate
+                  </span>
+                ) : null}
               </div>
             </div>
           ))}
@@ -106,6 +129,16 @@ export function BlueprintPanel({ blueprint }: { blueprint: Blueprint }) {
       <Section title="UI direction">
         <p className="text-[13.5px] font-medium text-mist-50">{ui.vibe}</p>
         <p className="mt-1 text-[12.5px] text-mist-400">{ui.typography}</p>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {[ui.theme, `${ui.radius} corners`, `${ui.density} spacing`].map((token) => (
+            <span
+              key={token}
+              className="rounded border border-ink-700 px-1.5 py-0.5 text-[10.5px] text-mist-400"
+            >
+              {token}
+            </span>
+          ))}
+        </div>
 
         <div className="mt-3.5 flex flex-wrap gap-2">
           {(
@@ -113,6 +146,7 @@ export function BlueprintPanel({ blueprint }: { blueprint: Blueprint }) {
               ["Primary", ui.primaryColor],
               ["Accent", ui.accentColor],
               ["Background", ui.backgroundColor],
+              ["Surface", ui.surfaceColor],
               ["Text", ui.textColor],
             ] as const
           ).map(([label, color]) => (
@@ -164,16 +198,11 @@ export function BlueprintPanel({ blueprint }: { blueprint: Blueprint }) {
               <div key={phase.phase}>
                 <p className="text-[13px] font-medium text-mist-50">
                   {phase.phase}
-                  <span className="ml-2 font-normal text-mist-500">
-                    {phase.goal}
-                  </span>
+                  <span className="ml-2 font-normal text-mist-500">{phase.goal}</span>
                 </p>
                 <ul className="mt-1.5 space-y-1">
                   {phase.items.map((item) => (
-                    <li
-                      key={item}
-                      className="flex gap-2 text-[12.5px] text-mist-400"
-                    >
+                    <li key={item} className="flex gap-2 text-[12.5px] text-mist-400">
                       <span className="mt-[7px] size-1 shrink-0 rounded-full bg-ink-500" />
                       {item}
                     </li>

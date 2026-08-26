@@ -248,6 +248,76 @@ copy, the exact property that made the site hard to read in the first place.
 
 ---
 
+## 10. Rejecting my own output when a user calls it a template
+
+The sharpest feedback of the build, verbatim:
+
+> after the website analysis it tries to incorporate the analysis right? i've
+> tried multiple websites and each time it uses the same boilerplate template;
+> just a single dashboard with unclickable feature tabs, pricing and that's it.
+> i think you're just showing a html page when the user hits build.
+
+They were right, and the last sentence was the actual diagnosis. The renderer
+was a fixed layout — nav, hero, feature grid, pricing, footer — and the model
+only filled the slots. So every product looked identical, nothing was clickable,
+and "add a chat page" could only add a nav label because no page existed to
+route to. The prompt I gave Claude Code:
+
+> They're right and I want you to agree with the diagnosis before fixing
+> anything. The renderer is a fixed layout and the model only fills slots.
+> Redesign it so the MODEL decides the structure: which pages exist, which
+> sections are on each page, and in what order. Then make "add a chat page"
+> produce a page that actually exists, is actually linked, and actually answers
+> when you type in it. And tell me the failure mode of your design before you
+> write it.
+
+**Why it worked:** "agree with the diagnosis before fixing anything" stopped the
+default move of patching the symptom — the agent's first instinct was to add
+more section variety to the existing template, which would have shipped the same
+complaint back a day later.
+
+"Tell me the failure mode before you write it" is the line that earned its
+keep. The answer that came back was that an 18-variant discriminated union would
+be the risk, and it was — Gemini rejected it outright with *"the specified
+schema produces a constraint that has too many states for serving."* Knowing
+that in advance turned it into a design constraint instead of a mid-build
+rewrite: the schema for a page became a **tuple built from that page's own
+section plan**, which is smaller *and* makes the plan structurally binding.
+
+Three things this cost me, all found by measurement rather than reading code:
+
+1. **Schema constraints are not free.** After the tuple fix, builds still failed.
+   Bisecting each schema against the API showed every field was fine alone and
+   the *combination* was rejected. The fix was to strip array bounds and regex
+   patterns from the schema sent to Gemini and restate them in prose, while Zod
+   kept validating the unrelaxed version. Nothing was loosened; the decoder just
+   stopped guaranteeing what the validator already checked.
+
+2. **My own minimums were the bug.** With bounds stripped, `panels[0].series`
+   came back with two data points where Zod demanded three, and a 50-second
+   retry cascade followed. But a bar chart with two points renders perfectly —
+   that minimum was a *design preference* I had encoded as a *correctness
+   requirement*. Separating the two (prose for preferences, hard bounds only for
+   what breaks the renderer) took build time from **85s to 24s**.
+
+3. **The 65-second refinement.** The refiner returned `pagesToRegenerate` as
+   fully-qualified URLs, which matched none of the stored paths, so every page
+   regenerated on every edit. Normalising routes at the boundary before diffing
+   dropped it to **17s** and made "only rebuild what changed" real.
+
+The follow-up prompt that locked it in:
+
+> Now write offline tests for the failure the user actually saw. Not "does it
+> build" — assert that navigation resolves to pages that exist, before AND after
+> an edit, including when the model hands you an absolute URL as a route.
+
+Twenty-three offline assertions, no network. Plus six in the live suite that
+check pages differ structurally from each other, that a scoped edit leaves
+untouched pages alone, and that a generated chat section returns a real answer
+when you type into it.
+
+---
+
 ## What generalised
 
 - **Constrain, don't request.** Every prompt above names a failure mode. The
@@ -266,3 +336,12 @@ copy, the exact property that made the site hard to read in the first place.
 - **Make the agent name each rule it writes.** "If you can't say what a filter
   rejects, it's the wrong filter" turned one unmaintainable regex into four
   orthogonal, testable ones.
+- **Ask for the failure mode before the code.** Naming the risk up front turns
+  it into a design constraint instead of a mid-build rewrite.
+- **Don't encode preferences as requirements.** Half my retry cost came from
+  validating "I'd like 3-9 of these" as though it were "fewer than 3 breaks the
+  renderer". Guidance belongs in prose; validation belongs on what actually
+  breaks.
+- **When a user says it looks generic, believe the diagnosis, not just the
+  complaint.** "You're just showing an HTML page" was a more accurate
+  description of my architecture than my own README was.

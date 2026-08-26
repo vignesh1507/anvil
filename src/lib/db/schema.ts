@@ -128,7 +128,9 @@ export const aiRequests = pgTable(
     projectId: uuid("project_id").references(() => projects.id, {
       onDelete: "cascade",
     }),
-    kind: text("kind").$type<"analyze" | "build" | "refine">().notNull(),
+    kind: text("kind")
+      .$type<"analyze" | "build" | "refine" | "preview-chat">()
+      .notNull(),
     model: text("model").notNull(),
     status: text("status").$type<"ok" | "error">().notNull(),
     latencyMs: integer("latency_ms").notNull(),
