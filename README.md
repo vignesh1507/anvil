@@ -2,6 +2,8 @@
 
 **Turn any website into a product blueprint.**
 
+**Live:** https://anvil-ai-chi.vercel.app · **Health:** https://anvil-ai-chi.vercel.app/api/health
+
 Give Anvil a URL and one sentence about what you want to build. It fetches the
 page, tears down the product behind it, and generates a complete, buildable
 product concept — name, positioning, features, navigation, page-by-page
@@ -315,7 +317,11 @@ delete.
 
 ## Deployment
 
-Deployed on Vercel with a hosted Postgres.
+Live at **https://anvil-ai-chi.vercel.app**, running on Vercel with a Supabase
+Postgres in `ap-south-1`. `/api/health` reports both process and database
+status.
+
+To deploy your own:
 
 1. Push the repo to GitHub.
 2. Import it in Vercel (framework is auto-detected as Next.js).
