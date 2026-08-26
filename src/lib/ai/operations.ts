@@ -25,6 +25,7 @@ import {
   type Refinement,
 } from "@/lib/ai/schemas";
 import { sectionSchema, type Section } from "@/lib/ai/sections";
+import { enforceRequestedCapabilities } from "@/lib/blueprint/intent";
 import {
   normalizeRoute,
   normalizeSpecRoutes,
@@ -316,14 +317,28 @@ export async function refineProduct(
       }),
   );
 
-  const spec = normalizeSpecRoutes(refinement.data.spec);
+  const normalized = normalizeSpecRoutes(refinement.data.spec);
   const existingByRoute = new Map(
     currentPages.map((page) => [page.route, page] as const),
   );
 
+  // If the instruction named a capability the model didn't deliver, put it in.
+  const enforced = enforceRequestedCapabilities(
+    input.instruction,
+    normalized,
+    new Set(existingByRoute.keys()),
+  );
+  const spec = enforced.spec;
+  if (enforced.notes.length > 0) {
+    console.info("[anvil] enforced requested capabilities:", enforced.notes);
+  }
+
   // Normalised on both sides, so "https://x.com/chat" and "/chat" are the
   // same page and only genuinely affected pages get rebuilt.
-  const stale = new Set(refinement.data.pagesToRegenerate.map(normalizeRoute));
+  const stale = new Set([
+    ...refinement.data.pagesToRegenerate.map(normalizeRoute),
+    ...enforced.stale,
+  ]);
   const toRegenerate: PagePlan[] = [];
   const carriedOver: Page[] = [];
 
@@ -375,7 +390,7 @@ export async function refineProduct(
     blueprint,
     changeSummary: refinement.data.changeSummary,
     model: refinement.model,
-    repairs,
+    repairs: [...repairs, ...enforced.notes],
     failedPages: designed.failed,
     regenerated: toRegenerate.map((plan) => plan.route),
   };

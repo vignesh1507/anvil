@@ -11,6 +11,10 @@
 import type { Blueprint } from "../src/lib/ai/schemas";
 import type { Section } from "../src/lib/ai/sections";
 import {
+  enforceRequestedCapabilities,
+  requestedCapabilities,
+} from "../src/lib/blueprint/intent";
+import {
   normalizeRoute,
   normalizeSpecRoutes,
   reconcileBlueprint,
@@ -206,6 +210,66 @@ function main() {
       ],
     }));
     check("a duplicate route is removed", out.pages.length === 1, out.pages.map((p) => p.route));
+  }
+
+  section("Instruction intent");
+  {
+    check("a chat request is detected",
+      requestedCapabilities("add a chat page where i can ask medical questions").includes("chat"));
+    check("'ask questions' counts as a chat request",
+      requestedCapabilities("a page where I can ask questions about my plan").includes("chat"));
+    check("a dashboard request is detected",
+      requestedCapabilities("Add a dashboard with live metrics").includes("dashboard"));
+    check("removal is not treated as a request",
+      !requestedCapabilities("remove the pricing page").includes("pricing"),
+      requestedCapabilities("remove the pricing page"));
+    check("'without a comparison table' is not a request",
+      !requestedCapabilities("rebuild it without a comparison table").includes("comparison"));
+    check("mixed intents are read separately",
+      (() => {
+        const caps = requestedCapabilities("add a dashboard and remove the pricing page");
+        return caps.includes("dashboard") && !caps.includes("pricing");
+      })(),
+      requestedCapabilities("add a dashboard and remove the pricing page"));
+    check("an unrelated instruction requests nothing",
+      requestedCapabilities("make the design more premium").length === 0,
+      requestedCapabilities("make the design more premium"));
+  }
+
+  section("Missing capabilities are inserted, not hoped for");
+  {
+    const spec = {
+      pages: [
+        { name: "Home", route: "/", purpose: "p", sectionPlan: ["hero", "featureGrid", "cta"] },
+        { name: "Assistant", route: "/assistant", purpose: "p", sectionPlan: ["hero", "faq", "cta"] },
+      ],
+      navigation: [{ label: "Home", href: "/" }, { label: "Assistant", href: "/assistant" }],
+    } as never as Parameters<typeof enforceRequestedCapabilities>[1];
+
+    // The model added the page the user asked for but forgot the chat section.
+    const result = enforceRequestedCapabilities(
+      "add a page with a live AI chat where I can ask questions",
+      spec,
+      new Set(["/"]),
+    );
+    const assistant = result.spec.pages.find((page) => page.route === "/assistant");
+    check("the missing chat section is added", assistant?.sectionPlan.includes("chat") === true, assistant?.sectionPlan);
+    check("it lands on the newly created page", result.stale.includes("/assistant"), result.stale);
+    check("it is slotted after the hero",
+      assistant?.sectionPlan[0] === "hero" && assistant?.sectionPlan[1] === "chat",
+      assistant?.sectionPlan);
+    check("the repair is reported", result.notes.length === 1, result.notes);
+
+    // Already satisfied: nothing should change.
+    const satisfied = enforceRequestedCapabilities(
+      "add a chat page",
+      { ...spec, pages: [{ ...spec.pages[0], sectionPlan: ["hero", "chat"] }] } as typeof spec,
+      new Set(["/"]),
+    );
+    check("an already-satisfied request changes nothing", satisfied.stale.length === 0, satisfied.stale);
+
+    const unrelated = enforceRequestedCapabilities("make it more premium", spec, new Set(["/"]));
+    check("an unrelated instruction changes nothing", unrelated.stale.length === 0, unrelated.stale);
   }
 
   console.log(`\n\x1b[1m${passed} passed, ${failed} failed\x1b[0m`);

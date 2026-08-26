@@ -180,6 +180,13 @@ dropped, there is always exactly one `/`, and section CTAs pointing nowhere are
 cleared rather than left dangling. Prompts *ask* for consistency; this
 *guarantees* it, and every repair is reported rather than hidden.
 
+**Intent enforcement.** `src/lib/blueprint/intent.ts` parses the instruction
+for capability keywords — chat, dashboard, form, comparison, pricing, FAQ — and
+checks the result against it, skipping anything phrased as a removal. When the
+model adds the page you asked for but forgets the section that makes it useful,
+the section is inserted into that page's plan and the page is rebuilt. The
+prompt asks; this makes sure.
+
 **Real interactivity.** A `chat` section is a working feature, not a picture of
 one: the persona the concept wrote for its own assistant becomes the system
 instruction at `/api/projects/:id/preview-chat`, so it answers as that product
@@ -416,12 +423,15 @@ warnings, router internals, DOM event dumps and Tailwind class strings do not.
 
 ```bash
 npm run test:scrape      # 12 assertions, no network, ~1s
-npm run test:blueprint   # 23 assertions, no network, ~1s
+npm run test:blueprint   # 36 assertions, no network, ~1s
 ```
 
-`scripts/test-blueprint.ts` covers the failure class users report as "the link
-isn't clickable": absolute URLs used as routes, nav items pointing at pages that
-don't exist, missing home pages, duplicate routes, dangling CTAs.
+`scripts/test-blueprint.ts` covers the two failure classes users actually
+report. "The link isn't clickable": absolute URLs used as routes, nav items
+pointing at pages that don't exist, missing home pages, duplicate routes,
+dangling CTAs. And "it didn't do what I asked": capability keywords in an
+instruction, negation handling so "remove the pricing page" isn't read as a
+request for pricing, and insertion of a section the model left out.
 
 The API suite's 86 assertions cover: landing page render, auth gating, per-field validation,
 signup/login/logout, account-enumeration resistance, SSRF rejection, URL
