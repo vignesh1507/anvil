@@ -14,7 +14,11 @@ async function main() {
   }
 
   const isLocal = url.includes("localhost") || url.includes("127.0.0.1");
-  const client = postgres(url, { max: 1, ssl: isLocal ? false : "require" });
+  const client = postgres(url, {
+    max: 1,
+    ssl: isLocal ? false : "require",
+    prepare: isLocal,
+  });
 
   try {
     await migrate(drizzle(client), { migrationsFolder: "./drizzle" });

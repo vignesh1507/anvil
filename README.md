@@ -335,6 +335,10 @@ Notes:
   `DATABASE_URL`; localhost stays plaintext.
 - Use a **pooled** connection string. Serverless functions open connections per
   invocation and a direct connection will exhaust the database's limit.
+- Prepared statements are disabled automatically for any non-localhost
+  `DATABASE_URL`, because a transaction-mode pooler (Supabase port 6543,
+  PgBouncer) hands each statement to a different backend connection and a
+  prepared statement is never there when it is reused.
 - The AI routes declare `maxDuration = 120`; a build call takes 10–20s and would
   otherwise hit the default function timeout.
 
