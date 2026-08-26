@@ -198,6 +198,56 @@ failing at the earliest point where the input is known to be bad.
 
 ---
 
+## 9. Turning a user report into a capability, not a patch
+
+> I pointed the app at my own site, asvix.in, and got "returned almost no
+> readable content". Before you change anything, tell me whether that message is
+> *correct*. If it is, the guard isn't the bug — the missing capability is.
+> Find out where the content actually lives and whether it's reachable without a
+> headless browser, because I'm not putting Chromium in a serverless function.
+
+**Why it worked:** the instinct on a bug report is to fix the thing the user
+saw. Asking "is the message correct?" first established that the guard was doing
+exactly its job — `curl` returned 778 bytes of HTML: a `<title>`, an empty
+`<div id="root">`, and one module script. The site is a Vite SPA and every word
+of it lives in `/assets/index-CHRKxzdr.js`.
+
+That reframed the work from "fix the error" to "recover copy from a JavaScript
+bundle", and the constraint at the end ruled out the expensive answer before it
+could be proposed. What came back instead: fetch the same-origin bundles and
+mine them for string literals that read like prose.
+
+The first pass recovered the real copy — *"Asvix is a SaaS web studio founded by
+builders who care obsessively about craft"* — mixed with React warnings, DOM
+event-name dumps and Tailwind class strings. The follow-up:
+
+> Good, but half of these are framework noise. Write me the discriminator as
+> filters in series, and describe each one in a sentence — if you can't say what
+> a filter rejects, it's the wrong filter.
+
+Forcing each filter to be *nameable* is what produced four orthogonal ones
+(code markers, style markers, framework markers, prose ratio) instead of one
+unmaintainable regex. Then:
+
+> Now write offline tests for it. Serve a synthetic minified bundle from a local
+> HTTP server so this never depends on someone's site staying up. Assert the
+> copy survives *and* that each category of noise is gone.
+
+Those tests immediately caught a bug I'd written myself: I had banned `$` to
+block template-literal interpolation, which also silently deleted every price on
+every page — some of the most useful copy the analyzer gets. The fix was to ban
+`${` specifically. **Prose about pricing is exactly what a teardown needs, and
+without a test asserting it, that loss would have been invisible.**
+
+Two things worth noting about the result. It runs in ~100ms as one extra HTTP
+request inside a normal serverless function. And on the very site that triggered
+the report, the analysis came back listing *"heavy client-side JavaScript bundle
+rendering that leaves raw HTML empty, harming initial load performance and SEO
+indexing"* as a gap in the product — the model diagnosing, from the recovered
+copy, the exact property that made the site hard to read in the first place.
+
+---
+
 ## What generalised
 
 - **Constrain, don't request.** Every prompt above names a failure mode. The
@@ -210,3 +260,9 @@ failing at the earliest point where the input is known to be bad.
   Each layer became a contract the next one couldn't violate.
 - **When debugging, ban the tempting fix.** "Don't patch the UI, print the SQL"
   is the difference between fixing a bug and hiding one.
+- **Ask whether the error message is correct before fixing it.** A correct error
+  usually means the bug is a missing capability, not a broken code path — and
+  those are the changes actually worth making.
+- **Make the agent name each rule it writes.** "If you can't say what a filter
+  rejects, it's the wrong filter" turned one unmaintainable regex into four
+  orthogonal, testable ones.

@@ -46,7 +46,8 @@ hallucinated shape.
 4. **Analyze** — fetches the site, strips markup, and returns a structured
    teardown: what the product does, target users, core problem, key features,
    business model, strengths, gaps, suggested improvements, proposed MVP, plus
-   a confidence rating when the page gives thin signal.
+   a confidence rating when the page gives thin signal. Client-rendered sites
+   are handled too — see [client-rendered sites](#client-rendered-sites).
 5. **Build my product** — turns the teardown into a full product blueprint.
 6. **Refine by chat** — "make the design more premium", "add a dashboard",
    "remove the pricing page". Each instruction rewrites the whole blueprint and
@@ -100,7 +101,8 @@ delegate: `lib/scrape` for fetching, `lib/ai/operations` for model calls,
 1. `POST /api/projects/:id/analyze`
 2. `requireSession()` → 401 if absent; `getOwnedProject()` → 404 if not yours
 3. per-user sliding-window rate limit
-4. `fetchSite()` — SSRF-guarded fetch, 15s timeout, 4MB cap, cheerio extraction
+4. `fetchSite()` — SSRF-guarded fetch, 15s timeout, 4MB cap, cheerio extraction,
+   falling back to bundle mining for a client-rendered shell
 5. guard: a page with almost no readable text fails loudly rather than
    producing a confident teardown of nothing
 6. `analyzeProduct()` → Gemini with a JSON schema derived from the Zod schema
@@ -127,6 +129,38 @@ a client.
 - SSRF: outbound fetches reject loopback, link-local and RFC1918 hosts, and
   non-HTTP schemes.
 - Rate limits per user on every AI endpoint, and per IP on auth.
+
+### Client-rendered sites
+
+A Vite/CRA/SPA build serves an HTML shell of a few hundred bytes — a `<title>`
+and an empty `<div id="root">` — with every word of the site living as string
+literals inside its JavaScript bundle. A naive scraper reports such a site as
+empty.
+
+When the HTML yields under 400 characters of text and fewer than two headings,
+`fetchSite` falls back to `harvestBundles`: it reads the same-origin scripts the
+page loads and mines them for prose, using four filters in series —
+
+| Filter | Rejects |
+| --- | --- |
+| code markers | `=>`, `function`, `className`, `${`, brackets, semicolons, URLs |
+| style markers | Tailwind classes, hex colours, `rgba(`, CSS units |
+| framework markers | React/Redux/router warning strings, `useEffect`, `Pathnames` |
+| prose ratio | anything under 93% letters, spaces, digits and sentence punctuation |
+
+plus structural rules: must start with a letter, at least four words, and either
+real punctuation or a capitalised first letter (which is what separates a
+heading from a dump of DOM event names). Router path literals are collected
+separately and become the site's navigation.
+
+Cross-origin scripts are skipped deliberately — those are analytics, chat
+widgets and vendor bundles, none of which contain the site's own words.
+
+The recovered copy has no document order, so the prompt says so explicitly and
+tells the model not to infer structure or emphasis from the sequence.
+
+No headless browser is involved: one extra HTTP request, ~100ms, and it runs
+inside a normal serverless function.
 
 ---
 
@@ -186,6 +220,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 | `npm run db:migrate` | Apply migrations |
 | `npm run db:studio` | Drizzle Studio |
 | `npm test` | End-to-end API suite against a running server |
+| `npm run test:scrape` | Offline tests for client-rendered-site recovery |
 
 ---
 
@@ -307,7 +342,15 @@ npm run dev     # in one shell
 npm test        # in another
 ```
 
-64 assertions covering: landing page render, auth gating, per-field validation,
+`scripts/test-scrape.ts` is offline and hermetic: it serves a synthetic minified
+bundle from a local HTTP server and asserts that real copy survives while React
+warnings, router internals, DOM event dumps and Tailwind class strings do not.
+
+```bash
+npm run test:scrape   # 12 assertions, no network, ~1s
+```
+
+The API suite's 64 assertions cover: landing page render, auth gating, per-field validation,
 signup/login/logout, account-enumeration resistance, SSRF rejection, URL
 normalisation, cross-user isolation (404 on someone else's project), operation
 ordering (409 for build-before-analyse), live analyse/build/refine, that
@@ -358,9 +401,12 @@ Notes:
 - **Single page only.** Anvil analyses the exact URL given. A marketing site
   that keeps its real substance on `/product` or `/pricing` gets a thinner
   teardown — the `confidence` field is there to say so honestly.
-- **Client-rendered sites.** The scraper reads HTML, not a headless browser. A
-  JS-only shell returns almost no text; the analyse route detects this and
-  refuses rather than inventing a teardown.
+- **Client-rendered sites are recovered, but unordered.** Copy mined from a
+  JavaScript bundle arrives in bundler order, not document order, so the model
+  cannot tell a hero headline from footer microcopy by position alone. It also
+  sees copy for routes other than the one requested, since a SPA ships every
+  page in one bundle. Content behind a network request — a CMS, an API — is
+  still invisible, as is a site rendered by a cross-origin bundle.
 - **In-memory rate limiting.** The sliding window lives in process memory, so it
   resets on deploy and is per-instance. Fine for one region; needs Redis to be
   correct across replicas.

@@ -28,11 +28,13 @@ export async function POST(_request: Request, { params }: Params) {
 
     const extract = await fetchSite(project.websiteUrl);
 
-    // A JS-only shell gives the model nothing to work with; fail loudly rather
-    // than returning a confidently wrong teardown of an empty page.
+    // fetchSite already falls back to mining the JavaScript bundle for a
+    // client-rendered site, so reaching here means there was genuinely nothing
+    // to read. Fail loudly rather than returning a confident teardown of
+    // nothing.
     if (extract.bodyText.length < 200 && extract.headings.length === 0) {
       throw new AppError(
-        `We reached ${project.websiteUrl} but it returned almost no readable content — it may render entirely client-side. Try a different page on that site.`,
+        `We reached ${project.websiteUrl} but found almost no readable content — the page may be behind a login, a bot check, or an image-only design. Try a different page on that site.`,
         422,
         "empty_page",
       );

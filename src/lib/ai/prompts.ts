@@ -8,6 +8,7 @@ You will be given the scraped contents of a company's website plus what the user
 
 Rules:
 - Ground every claim in the page content. If the page is thin, say so via the "confidence" field rather than inventing detail.
+- If the input says the copy was recovered from a JavaScript bundle, the words are real but the order is meaningless. Judge coverage by what the copy says, not by what appears first, and do not lower confidence purely because it is unordered.
 - Never describe the website as a website. Describe the PRODUCT behind it.
 - "gaps" and "suggestedImprovements" are about the existing product, judged against what a modern competitor would ship.
 - "mvpFeatures" are for the NEW product the user described, not the existing one. Order them by what unlocks the most value soonest.

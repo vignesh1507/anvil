@@ -2,6 +2,8 @@ import "server-only";
 
 import * as cheerio from "cheerio";
 
+import { harvestBundles } from "@/lib/scrape/bundle-text";
+
 export type SiteExtract = {
   url: string;
   finalUrl: string;
@@ -16,6 +18,13 @@ export type SiteExtract = {
   pricingHints: string[];
   bodyText: string;
   truncated: boolean;
+  /**
+   * "server" when the page shipped its own copy; "client-bundle" when the HTML
+   * was an empty shell and the copy was recovered from the app's JavaScript.
+   */
+  renderMode: "server" | "client-bundle";
+  /** Bundles read when `renderMode` is "client-bundle". */
+  bundleSources: string[];
   fetchedAt: string;
 };
 
@@ -30,6 +39,11 @@ export class ScrapeError extends Error {
 }
 
 const MAX_BODY_CHARS = 18_000;
+/**
+ * Below this much readable text the page is almost certainly a client-rendered
+ * shell rather than a thin page, so it's worth going after the bundle.
+ */
+const THIN_CONTENT_CHARS = 400;
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 4_000_000;
 
@@ -154,16 +168,28 @@ export async function fetchSite(rawUrl: string): Promise<SiteExtract> {
   const html = new TextDecoder("utf-8").decode(buffer);
 
   const $ = cheerio.load(html);
+
+  // Collected before the strip below, since that removes the very <script>
+  // tags a client-rendered site keeps all of its copy behind.
+  const scriptUrls = [
+    ...$("script[src]")
+      .map((_, el) => $(el).attr("src") ?? "")
+      .get(),
+    ...$('link[rel="modulepreload"][href]')
+      .map((_, el) => $(el).attr("href") ?? "")
+      .get(),
+  ].filter(Boolean);
+
   $("script, style, noscript, svg, iframe, template").remove();
 
-  const headings = unique(
+  let headings = unique(
     $("h1, h2, h3")
       .map((_, el) => $(el).text())
       .get(),
     40,
   );
 
-  const navLinks = unique(
+  let navLinks = unique(
     $("nav a, header a")
       .map((_, el) => $(el).text())
       .get(),
@@ -177,12 +203,39 @@ export async function fetchSite(rawUrl: string): Promise<SiteExtract> {
     20,
   );
 
-  const bodyRaw = collapse($("body").text());
+  let bodyRaw = collapse($("body").text());
+  let renderMode: SiteExtract["renderMode"] = "server";
+  let bundleSources: string[] = [];
+
+  // An empty shell means the copy is in the JavaScript, not the HTML. Go get
+  // it rather than reporting the page as contentless.
+  if (bodyRaw.length < THIN_CONTENT_CHARS && headings.length < 2) {
+    const recovered = await harvestBundles(url, scriptUrls);
+
+    if (recovered.strings.length > 0) {
+      renderMode = "client-bundle";
+      bundleSources = recovered.sources;
+      bodyRaw = collapse(recovered.strings.join(" · "));
+
+      // Bundle copy has no document structure, so the longest, most
+      // headline-shaped lines stand in for headings.
+      headings = unique(
+        recovered.strings
+          .filter((line) => line.length <= 90)
+          .sort((a, b) => b.length - a.length),
+        20,
+      );
+
+      // Router paths are the site's real navigation.
+      navLinks = unique([...navLinks, ...recovered.routes], 30);
+    }
+  }
+
   const truncated = bodyRaw.length > MAX_BODY_CHARS;
 
   const pricingHints = unique(
     bodyRaw
-      .split(/(?<=[.!?])\s+|\s{2,}/)
+      .split(/(?<=[.!?])\s+|\s{2,}|\s·\s/)
       .filter((sentence) =>
         /(\$|€|£|₹)\s?\d|per month|\/mo\b|\/month|per seat|free trial|pricing|billed annually/i.test(
           sentence,
@@ -206,14 +259,21 @@ export async function fetchSite(rawUrl: string): Promise<SiteExtract> {
     pricingHints,
     bodyText: truncated ? `${bodyRaw.slice(0, MAX_BODY_CHARS)}…` : bodyRaw,
     truncated,
+    renderMode,
+    bundleSources,
     fetchedAt: new Date().toISOString(),
   };
 }
 
 /** Formats an extract into the compact block we hand the model. */
 export function renderExtractForPrompt(extract: SiteExtract): string {
+  const clientRendered = extract.renderMode === "client-bundle";
+
   const lines = [
     `URL: ${extract.finalUrl}`,
+    clientRendered
+      ? `NOTE: This site renders entirely in the browser, so its HTML was empty. The copy below was recovered from the application's JavaScript bundle. It is COMPLETE but UNORDERED — treat it as an unsorted pile of the site's real sentences, and do not infer page structure or emphasis from the order.`
+      : `RENDERING: server-rendered HTML`,
     `TITLE: ${extract.title || "(none)"}`,
     `META DESCRIPTION: ${extract.metaDescription || extract.ogDescription || "(none)"}`,
     `OG TITLE: ${extract.ogTitle || "(none)"}`,
@@ -221,7 +281,7 @@ export function renderExtractForPrompt(extract: SiteExtract): string {
     `CALLS TO ACTION: ${extract.buttons.join(" | ") || "(none found)"}`,
     `HEADINGS:\n${extract.headings.map((h) => `- ${h}`).join("\n") || "(none found)"}`,
     `PRICING SIGNALS:\n${extract.pricingHints.map((p) => `- ${p}`).join("\n") || "(none found)"}`,
-    `PAGE TEXT:\n${extract.bodyText || "(empty)"}`,
+    `${clientRendered ? "RECOVERED COPY" : "PAGE TEXT"}:\n${extract.bodyText || "(empty)"}`,
   ];
   return lines.join("\n\n");
 }
