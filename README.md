@@ -4,6 +4,9 @@
 
 **Live:** https://anvil-ai-chi.vercel.app · **Health:** https://anvil-ai-chi.vercel.app/api/health
 
+Sign up with any email, or use the demo account:
+`demo@anvil.app` / `anvil-demo-2026`
+
 Give Anvil a URL and one sentence about what you want to build. It fetches the
 page, tears down the product behind it, and generates a complete, buildable
 product concept — name, positioning, features, navigation, page-by-page
