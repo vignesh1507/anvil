@@ -2,7 +2,7 @@
 
 **Turn any website into a product blueprint.**
 
-**Live:** https://anvil-ai-chi.vercel.app · **Health:** https://anvil-ai-chi.vercel.app/api/health
+**Live:** https://anvil-ai-chi.vercel.app  ·  **Repo:** https://github.com/vignesh1507/anvil  ·  **Health:** https://anvil-ai-chi.vercel.app/api/health
 
 Sign up with any email, or use the demo account:
 `demo@anvil.app` / `anvil-demo-2026`
@@ -22,10 +22,13 @@ hallucinated shape.
 ## Table of contents
 
 - [What it does](#what-it-does)
+  - [What "dynamic" means here](#what-dynamic-means-here-concretely)
 - [Architecture](#architecture)
   - [Generative UI](#generative-ui)
   - [Client-rendered sites](#client-rendered-sites)
+  - [Performance](#performance)
 - [Tech stack](#tech-stack)
+- [Repository layout](#repository-layout)
 - [Setup](#setup)
 - [Environment variables](#environment-variables)
 - [API](#api)
@@ -61,6 +64,37 @@ hallucinated shape.
    FAQs expand, tabs switch, forms validate, dashboards draw real charts, and a
    generated chat section talks to the model in the persona the concept wrote
    for itself.
+
+### What "dynamic" means here, concretely
+
+Four different products, four different structures — the model chooses the
+pages, the sections on each page, and their order:
+
+```
+Stripe   → revenue analytics   /          hero → stats → featureGrid → dashboard → cta
+                               /platform  hero → featureSplit → tabs → steps → cta
+                               /comparison hero → comparison → testimonials → faq → cta
+                               /pricing   hero → pricing → faq → cta
+
+Linear   → field service ops   /          hero → dashboard → featureGrid → comparison → cta
+                               /dispatch  hero → tabs → featureSplit → stats → cta
+                               /booking   hero → steps → form → faq
+                               /pricing   hero → pricing → comparison → faq → cta
+
+GoodRx   → medication copilot  /          hero → featureSplit → stats → testimonials → cta
+                               /copilot   chat → faq → cta            ← live AI chat
+                               /cabinet   dashboard → featureGrid → steps
+                               /pricing   pricing → comparison → faq
+
+Notion   → agency CRM          /          hero → featureSplit → dashboard → testimonials → cta
+                               /pipeline  hero → steps → featureGrid → comparison → cta
+                               /retainers hero → dashboard → stats → featureSplit → faq
+                               /pricing   hero → pricing → faq → cta
+```
+
+Themes vary too — dark/sharp/dense for the developer tool, light/soft/balanced
+for the clinical one — because `uiDirection` is generated per concept and the
+preview is painted from it at runtime.
 
 ---
 
@@ -230,19 +264,140 @@ inside a normal serverless function.
 
 ## Tech stack
 
-| Layer | Choice | Why |
+Every version below is what the repo actually pins.
+
+### Runtime and framework
+
+| | Version | Why this choice |
 | --- | --- | --- |
-| Framework | Next.js 16 (App Router, RSC) | One deploy unit for UI + API; server components read the db directly with no client round-trip |
-| Language | TypeScript (strict) | The AI boundary is the riskiest part of the app; types plus Zod make it safe |
-| UI | React 19, Tailwind CSS v4 | Design tokens live in `globals.css` via `@theme` |
-| Icons | lucide-react | |
-| Database | PostgreSQL | JSONB for model output, real FKs and cascades for everything else |
-| ORM | Drizzle | Typed SQL without a query-builder abstraction to fight; migrations are plain `.sql` |
-| Auth | Custom — bcryptjs + jose | No third-party account needed to run or grade this; the whole flow is ~120 readable lines |
-| Validation | Zod v4 | One schema serves runtime validation, TS types **and** the model's JSON schema |
-| LLM | Google Gemini | Native `responseJsonSchema` structured output |
-| Scraping | cheerio | |
-| Hosting | Vercel + hosted Postgres | |
+| **Next.js** | `16.3.3` (App Router, Turbopack) | One deploy unit for UI and API. Server Components read Postgres directly with no client round-trip, and route handlers give first-class API endpoints without a second service. |
+| **React** | `19.2.8` | Server Components, and `useActionState`-era form handling. |
+| **TypeScript** | `5.x`, `strict` | The model boundary is the riskiest surface in this app; types plus Zod make it tractable. |
+| **Node** | `22.x` | Native `fetch`, `getSetCookie()`, and top-level `--env-file` for scripts. |
+
+### Data layer
+
+| | Version | Why this choice |
+| --- | --- | --- |
+| **PostgreSQL** | `18` local / Supabase `ap-south-1` in production | JSONB for model output, real foreign keys and `ON DELETE CASCADE` for everything else. |
+| **Drizzle ORM** | `0.45.2` | Typed SQL without a query-builder abstraction to fight. Migrations are plain, readable `.sql` files in `drizzle/`, not a proprietary format. |
+| **drizzle-kit** | `0.31.10` | Schema diffing and migration generation. |
+| **postgres** (`postgres.js`) | `3.4.9` | Driver. Pool is memoised on `globalThis` so dev hot-reload doesn't exhaust connections; prepared statements auto-disable on pooled hosts. |
+
+### Auth and security
+
+| | Version | Why this choice |
+| --- | --- | --- |
+| **bcryptjs** | `3.0.3` | Password hashing at cost 12. Pure JS, so no native build step on Vercel. |
+| **jose** | `6.2.10` | HS256 session JWTs. Edge-runtime safe, which is what lets `proxy.ts` verify a session without touching the database. |
+
+No Auth0/Clerk/Supabase Auth: the whole flow is ~120 readable lines, and nobody
+needs a third-party account to run or grade this repo.
+
+### AI
+
+| | Version | Why this choice |
+| --- | --- | --- |
+| **Google Gemini** | `gemini-3.7-flash` primary, `gemini-2.5-flash` fallback | Native `responseJsonSchema` structured output, and fast enough that a four-page concept builds in ~24s. Called over REST — no SDK, so the retry, fallback and schema-relaxation logic is all visible in `src/lib/ai/gemini.ts`. |
+| **Zod** | `4.4.3` | One schema does three jobs: runtime validation of model output, TypeScript types for the UI, and (via `z.toJSONSchema`) the JSON Schema handed to Gemini. |
+
+### Frontend
+
+| | Version | Why this choice |
+| --- | --- | --- |
+| **Tailwind CSS** | `4.x` | Design tokens live in `globals.css` under `@theme`, so the app's own chrome is token-driven. Generated previews deliberately use **inline styles** instead — their palette is data that changes on every refinement, so it can't be a compiled class. |
+| **lucide-react** | `1.34.0` | Icons. |
+| **Instrument Sans / JetBrains Mono** | via `next/font` | Self-hosted, no layout shift. |
+
+### Tooling
+
+| | Version | Notes |
+| --- | --- | --- |
+| **ESLint** | `9.x` + `eslint-config-next` | Caught two real bugs: JSX built inside a `try/catch` (where a render error escapes the handler) and a `setState` inside an effect that should have been derived state. |
+| **tsx** | `4.23.12` | Runs the TypeScript test scripts directly, no build step. |
+| **Vercel** | `iad1` | Hosting. `maxDuration = 120` on the AI routes. |
+
+### Deliberately not used
+
+- **No component library.** Every element is hand-built, because generated
+  previews need to be painted from model-chosen colours at runtime.
+- **No state manager.** Server Components plus local `useState` cover it.
+- **No test framework.** The suites are plain TypeScript driving the real HTTP
+  API and real model calls — a mocked LLM would hide the failures that actually
+  matter here.
+- **No headless browser**, despite the scraper handling client-rendered sites.
+  See [client-rendered sites](#client-rendered-sites).
+
+### Performance
+
+Measured against production, from the `ai_requests` table the app writes itself:
+
+| Operation | Model calls | Wall clock |
+| --- | --- | --- |
+| Analyze | 1 | ~8–14s |
+| Build | 1 spec + 1 per page, pages in parallel | ~24s for a 4-page concept |
+| Refine (scoped) | 1 refiner + 1 per stale page | ~17s |
+| Prototype chat turn | 1 | ~3–4s |
+
+Two changes account for most of that. Designing pages in parallel means build
+time scales with the *slowest page* rather than the page count. And separating
+design preferences from hard validation bounds removed a retry cascade that was
+costing 50s per failure — build went from **85s to 24s**, and a scoped
+refinement from **66s to 17s** once routes were normalised before diffing.
+
+---
+
+## Repository layout
+
+```
+src/
+  app/
+    page.tsx                     landing page
+    (auth)/login | signup        auth pages
+    dashboard/                   project list + workspace (force-dynamic)
+    api/
+      auth/{signup,login,logout,me}
+      projects/                  list + create
+      projects/[id]/             detail + delete
+      projects/[id]/analyze      scrape + teardown
+      projects/[id]/build        two-phase concept generation
+      projects/[id]/chat         refinement
+      projects/[id]/preview-chat the assistant inside a generated prototype
+      health/                    process + database liveness
+    proxy.ts                     edge session gate (redirect convenience only)
+
+  lib/
+    ai/
+      gemini.ts                  REST client: retry, model fallback, schema relaxation
+      schemas.ts                 analysis, product spec, page, blueprint, refinement
+      sections.ts                the 18-type section vocabulary
+      prompts.ts                 the four system prompts
+      operations.ts              two-phase build, surgical refine, ai_requests logging
+    blueprint/
+      reconcile.ts               deterministic route/nav/pricing consistency
+      intent.ts                  guarantees a requested capability appears
+    scrape/
+      fetch-site.ts              SSRF-guarded fetch + cheerio extraction
+      bundle-text.ts             prose recovery from client-rendered bundles
+    auth/{jwt,session,password,guard}.ts
+    db/{index,schema}.ts
+    {env,http,projects,rate-limit,validation,api-client}.ts
+
+  components/
+    landing/                     marketing sections
+    dashboard/                   workspace, panels, chat
+    preview/
+      concept-preview.tsx        the prototype router
+      theme.ts                   derives a full palette from the model's colours
+      section-renderer.tsx       exhaustive switch over section types
+      sections/                  static + interactive renderers
+
+scripts/
+  migrate.ts        applies drizzle migrations
+  test-api.ts       86 assertions, live HTTP + live model
+  test-blueprint.ts 36 assertions, offline
+  test-scrape.ts    12 assertions, offline
+```
 
 ---
 
