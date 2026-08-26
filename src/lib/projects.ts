@@ -4,7 +4,7 @@ import { and, asc, desc, eq, sql } from "drizzle-orm";
 
 import { db, schema } from "@/lib/db";
 import { notFound } from "@/lib/http";
-import type { Analysis, Blueprint } from "@/lib/ai/schemas";
+import { blueprintSchema, type Analysis, type Blueprint } from "@/lib/ai/schemas";
 import type { SiteExtract } from "@/lib/scrape/fetch-site";
 
 export type ProjectSummary = {
@@ -26,6 +26,13 @@ export type ProjectDetail = ProjectSummary & {
   analysisModel: string | null;
   blueprint: Blueprint | null;
   blueprintVersion: number | null;
+  /**
+   * True when a stored concept predates the current section format. The
+   * renderer would crash on it, so it is withheld and the UI offers a rebuild
+   * instead — the alternative is an error page on a project the user still
+   * has in their list.
+   */
+  blueprintOutdated: boolean;
   messages: Array<{
     id: string;
     role: "user" | "assistant";
@@ -125,6 +132,19 @@ export async function getProjectDetail(
     .from(schema.blueprints)
     .where(eq(schema.blueprints.projectId, projectId));
 
+  // Stored concepts are JSONB written by an earlier version of the schema, so
+  // they are validated on the way out rather than trusted.
+  const parsedBlueprint = latestBlueprint
+    ? blueprintSchema.safeParse(latestBlueprint.spec)
+    : null;
+  const blueprintOutdated = Boolean(latestBlueprint) && !parsedBlueprint?.success;
+
+  if (blueprintOutdated) {
+    console.info(
+      `[anvil] project ${project.id} has a pre-section-format blueprint; offering rebuild`,
+    );
+  }
+
   return {
     id: project.id,
     name: project.name,
@@ -139,8 +159,9 @@ export async function getProjectDetail(
     analysis: latestAnalysis?.result ?? null,
     extract: latestAnalysis?.extract ?? null,
     analysisModel: latestAnalysis?.model ?? null,
-    blueprint: latestBlueprint?.spec ?? null,
-    blueprintVersion: latestBlueprint?.version ?? null,
+    blueprint: parsedBlueprint?.success ? parsedBlueprint.data : null,
+    blueprintVersion: parsedBlueprint?.success ? latestBlueprint.version : null,
+    blueprintOutdated,
     messages: messageRows.map((message) => ({
       id: message.id,
       role: message.role,

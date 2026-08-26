@@ -332,7 +332,16 @@ export function ProjectWorkspace({ project }: { project: ProjectDetail }) {
                 </div>
               ) : null}
 
-              {!blueprint && !building ? (
+              {!blueprint && !building && project.blueprintOutdated ? (
+                <div className="mt-4">
+                  <EmptyState
+                    title="This concept predates the current format"
+                    body="It was generated before concepts became multi-page, interactive prototypes. Rebuild from the analysis to get the new version — your analysis is unchanged."
+                  />
+                </div>
+              ) : null}
+
+              {!blueprint && !building && !project.blueprintOutdated ? (
                 <div className="mt-4">
                   <EmptyState
                     title="Ready to build"
